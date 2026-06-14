@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JMeter Scripting Automator</title>
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <!-- Font Awesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- Custom CSS -->
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="background-decor">
+        <div class="glow-sphere glow-1"></div>
+        <div class="glow-sphere glow-2"></div>
+    </div>
+
+    <div class="app-container">
+        <!-- Header Section -->
+        <header>
+            <div class="logo">
+                <i class="fa-solid fa-bolt-lightning logo-icon"></i>
+                <h1>JMeter Scripting <span>Automator</span></h1>
+            </div>
+            <p class="subtitle">AI-Powered Load Test Script Generation via LangGraph & Ollama</p>
+        </header>
+
+        <main class="grid-layout">
+            <!-- Left Panel: Configuration & File Upload -->
+            <section class="panel-left">
+                <!-- Settings Card -->
+                <div class="card glassmorphic shadow-premium">
+                    <div class="card-header">
+                        <i class="fa-solid fa-sliders header-icon"></i>
+                        <h2>LLM Engine Settings</h2>
+                    </div>
+                    <div class="card-body">
+                        <div class="form-group">
+                            <label for="ollama-url">Ollama Endpoint URL</label>
+                            <div class="input-with-icon">
+                                <i class="fa-solid fa-server input-icon"></i>
+                                <input type="text" id="ollama-url" value="http://localhost:11434" placeholder="http://localhost:11434">
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="ollama-model">Ollama Model</label>
+                            <div class="input-with-icon">
+                                <i class="fa-solid fa-brain input-icon"></i>
+                                <select id="ollama-model">
+                                    <option value="llama3:latest" selected>Llama 3 (llama3:latest)</option>
+                                    <option value="gemma4:latest">Gemma 4 (gemma4:latest)</option>
+                                    <option value="custom">Custom Model</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="form-group hidden" id="custom-model-group">
+                            <label for="custom-model-name">Custom Model Name</label>
+                            <div class="input-with-icon">
+                                <i class="fa-solid fa-pencil input-icon"></i>
+                                <input type="text" id="custom-model-name" placeholder="e.g., qwen2.5:7b">
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Drag and Drop Upload Card -->
+                <div class="card glassmorphic shadow-premium upload-card" id="drop-zone">
+                    <input type="file" id="file-input" accept=".har,.json,.chlsj" style="display: none;">
+                    <div class="upload-area-content">
+                        <div class="upload-icon-container">
+                            <i class="fa-solid fa-cloud-arrow-up cloud-icon"></i>
+                        </div>
+                        <h3>Upload Recording File</h3>
+                        <p class="upload-desc">Drag & drop your <strong>.har</strong> or Charles Proxy <strong>.chlsj / .json</strong> file here</p>
+                        <p class="file-limits">Or click to browse from local filesystem</p>
+                        <div class="selected-file-badge hidden" id="selected-file-info">
+                            <i class="fa-solid fa-file-code"></i>
+                            <span id="filename-label">filename.har</span>
+                            <button type="button" id="clear-file-btn" class="clear-btn"><i class="fa-solid fa-xmark"></i></button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Run Button -->
+                <button type="button" id="start-btn" class="btn-primary-gradient disabled shadow-glow" disabled>
+                    <i class="fa-solid fa-circle-play"></i>
+                    <span>Generate JMeter Script</span>
+                </button>
+            </section>
+
+            <!-- Right Panel: Processing, Log Stream & Stats Dashboard -->
+            <section class="panel-right">
+                <!-- Progress Stepper (Visible during process) -->
+                <div class="card glassmorphic shadow-premium progress-card hidden" id="progress-panel">
+                    <div class="card-header">
+                        <i class="fa-solid fa-arrows-spin fa-spin header-icon text-cyan" id="progress-icon"></i>
+                        <h2>Workflow execution pipeline</h2>
+                    </div>
+                    <div class="card-body">
+                        <!-- Neon Progress Bar -->
+                        <div class="progress-bar-container">
+                            <div class="progress-bar-fill" id="progress-fill" style="width: 0%;"></div>
+                        </div>
+                        <div class="progress-percent" id="progress-text">0% Completed</div>
+
+                        <!-- Stepper Steps -->
+                        <ul class="stepper-pipeline">
+                            <li class="step-item" id="step-parse">
+                                <div class="step-badge"><i class="fa-solid fa-hourglass-start"></i></div>
+                                <div class="step-info">
+                                    <h4>Parsing & Normalizing Session Log</h4>
+                                    <p>Read raw transactions and extract endpoints</p>
+                                </div>
+                            </li>
+                            <li class="step-item" id="step-group">
+                                <div class="step-badge"><i class="fa-solid fa-folder-tree"></i></div>
+                                <div class="step-info">
+                                    <h4>Grouping Transactions via Ollama</h4>
+                                    <p>Aggregate endpoints into logical user controllers</p>
+                                </div>
+                            </li>
+                            <li class="step-item" id="step-correlate">
+                                <div class="step-badge"><i class="fa-solid fa-link"></i></div>
+                                <div class="step-info">
+                                    <h4>Detecting Dynamic Correlations</h4>
+                                    <p>Identify dynamic session variables & create extractors</p>
+                                </div>
+                            </li>
+                            <li class="step-item" id="step-parameter">
+                                <div class="step-badge"><i class="fa-solid fa-user-gear"></i></div>
+                                <div class="step-info">
+                                    <h4>Identifying Input Parameters</h4>
+                                    <p>Externalize inputs like credentials for dataset driving</p>
+                                </div>
+                            </li>
+                            <li class="step-item" id="step-generate">
+                                <div class="step-badge"><i class="fa-solid fa-file-export"></i></div>
+                                <div class="step-info">
+                                    <h4>Generating JMX Test Plan</h4>
+                                    <p>Assemble parameters, rules, and export JMeter JMX XML</p>
+                                </div>
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Log Terminal Box -->
+                <div class="card glassmorphic shadow-premium terminal-card hidden" id="terminal-panel">
+                    <div class="card-header terminal-header">
+                        <div class="terminal-dots">
+                            <span class="dot dot-red"></span>
+                            <span class="dot dot-yellow"></span>
+                            <span class="dot dot-green"></span>
+                        </div>
+                        <span class="terminal-title">Execution logs terminal</span>
+                    </div>
+                    <div class="card-body terminal-body" id="log-terminal">
+                        <div class="terminal-line text-cyan">$ Waiting for task initiation...</div>
+                    </div>
+                </div>
+
+                <!-- Stats Dashboard & Final Download Card -->
+                <div class="card glassmorphic shadow-premium download-card hidden" id="results-panel">
+                    <div class="card-header">
+                        <i class="fa-solid fa-circle-check header-icon text-green"></i>
+                        <h2>Generation Completed successfully!</h2>
+                    </div>
+                    <div class="card-body">
+                        <!-- Stats Grid -->
+                        <div class="stats-grid">
+                            <div class="stat-box">
+                                <div class="stat-val" id="stat-transactions">0</div>
+                                <div class="stat-lbl">Transactions Created</div>
+                            </div>
+                            <div class="stat-box">
+                                <div class="stat-val" id="stat-correlations">0</div>
+                                <div class="stat-lbl">Correlations Solved</div>
+                            </div>
+                            <div class="stat-box">
+                                <div class="stat-val" id="stat-parameters">0</div>
+                                <div class="stat-lbl">Parameter Variables</div>
+                            </div>
+                        </div>
+
+                        <!-- Info Box -->
+                        <div class="result-info-box">
+                            <i class="fa-solid fa-circle-info"></i>
+                            <p>Global <strong>Cookie Manager</strong> and global <strong>Header Manager</strong> are enabled. Default listener configs for <strong>View Results Tree</strong> and <strong>Summary Report</strong> are appended.</p>
+                        </div>
+
+                        <!-- Download Button -->
+                        <button type="button" id="download-btn" class="btn-success-gradient shadow-glow-green">
+                            <i class="fa-solid fa-download"></i>
+                            <span>Download JMeter Script (.jmx)</span>
+                        </button>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+    
+    <script src="app.js"></script>
+</body>
+</html>
