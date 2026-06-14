@@ -31,7 +31,7 @@ def walk_json(data: Any, path: str = "$") -> List[Tuple[str, str]]:
             new_path = f"{path}[{idx}]"
             results.extend(walk_json(item, new_path))
     else:
-        # Convert leaves to string and filter out trivial values (empty, very short, or simple booleans/numbers like 0, 1)
+        # We only care about meaningful values—skip empty strings, short values, and booleans.
         val_str = str(data).strip()
         if val_str and len(val_str) > 4 and val_str.lower() not in ('true', 'false', 'null'):
             results.append((path, val_str))
@@ -42,7 +42,7 @@ def extract_response_sources(tx: HTTPTransaction) -> List[Dict[str, str]]:
     sources = []
     resp = tx.response
     
-    # 1. Check response headers (e.g. Set-Cookie, Authorization, custom tokens)
+    # Look for security tokens and session IDs in headers.
     for h in resp.headers:
         h_name = h.name.lower()
         if h_name in ('authorization', 'x-auth-token', 'token', 'jwt'):
@@ -54,7 +54,7 @@ def extract_response_sources(tx: HTTPTransaction) -> List[Dict[str, str]]:
                 "key_hint": h_name
             })
         elif h_name == 'set-cookie':
-            # Extract cookie value
+            # Pull the actual value from the Set-Cookie definition.
             match = re.match(r'^([^=]+)=([^;]+)', h.value)
             if match:
                 cookie_name, cookie_val = match.groups()
@@ -66,15 +66,42 @@ def extract_response_sources(tx: HTTPTransaction) -> List[Dict[str, str]]:
                         "type": "header",
                         "key_hint": cookie_name
                     })
+        
+        # Redirect paths can also leak the session ID.
+        if 'jsessionid' in h.value.lower() and h_name != 'set-cookie':
+            match = re.search(r'jsessionid=([^;\s\"\'&>]+)', h.value, re.IGNORECASE)
+            if match:
+                jsid = match.group(1)
+                if len(jsid) > 4:
+                    sources.append({
+                        "value": jsid,
+                        "location": "header",
+                        "selector": f"regex:(?i){h.name}:\\s*.*?;jsessionid=([^;\\s\"'>]+)",
+                        "type": "regex",
+                        "key_hint": "jsessionid"
+                    })
 
-    # 2. Check response body
+    # Now inspect the response payload.
     if resp.body:
-        # Check if it is JSON
+        # J2EE servers love rewriting URLs with session IDs. Let's find those in the markup.
+        jsessionid_pattern = r';jsessionid=([A-Za-z0-9\-_\.]+)'
+        jsids = re.findall(jsessionid_pattern, resp.body, re.IGNORECASE)
+        for jsid in set(jsids):
+            if len(jsid) > 4:
+                sources.append({
+                    "value": jsid,
+                    "location": "body",
+                    "selector": "regex:;jsessionid=([^\"\\'>\\s;?&#]+)",
+                    "type": "regex",
+                    "key_hint": "jsessionid"
+                })
+
+        # Parse structured JSON to find leaf values.
         try:
             json_data = json.loads(resp.body)
             leaves = walk_json(json_data)
             for path, val in leaves:
-                # Key hint is the last part of JSONPath
+                # Grab the last field name to suggest a human-readable variable name.
                 key_hint = path.split('.')[-1].split('[')[-1].replace(']', '').replace("'", "").replace('"', '')
                 sources.append({
                     "value": val,
@@ -84,8 +111,7 @@ def extract_response_sources(tx: HTTPTransaction) -> List[Dict[str, str]]:
                     "key_hint": key_hint
                 })
         except json.JSONDecodeError:
-            # For non-JSON, we could search for interesting values like tokens/UUIDs using regex
-            # e.g., finding UUIDs or oauth tokens
+            # Fall back to regex scanning for UUIDs/tokens in raw text or HTML.
             uuid_pattern = r'[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}'
             uuids = re.findall(uuid_pattern, resp.body)
             for uuid in set(uuids):
@@ -103,17 +129,41 @@ def scan_for_correlations(transactions: List[HTTPTransaction]) -> List[Correlati
     """Scan transactions to find candidate values that are sent in subsequent requests."""
     candidates = []
     
-    # Map to store all values we have seen in prior responses
-    # Key: value string, Value: list of source definitions
+    # Keeps track of response values mapped to where they were born (tx ID, URL, location).
     response_vault: Dict[str, List[Dict[str, Any]]] = {}
     
     for idx, tx in enumerate(transactions):
-        # 1. First, check if the current request is consuming any values we saw in prior responses
+        # Check if the request consumes any values we collected from previous responses.
         req = tx.request
         
-        # Check headers
+        # Handle cases where the HAR missed response bodies but the session ID suddenly appears.
+        jsid_val = None
+        jsessionid_match = re.search(r'jsessionid=([A-Za-z0-9\-_\.]+)', req.path, re.IGNORECASE)
+        if jsessionid_match:
+            jsid_val = jsessionid_match.group(1)
+        else:
+            # Fall back to URL query parameters
+            for param in req.query_params:
+                if param.get("name", "").lower() == "jsessionid":
+                    jsid_val = param.get("value", "")
+                    break
+                    
+        if jsid_val and jsid_val not in response_vault:
+            # Trace it back to the landing page which kicked off the session.
+            first_tx_id = transactions[0].id if transactions else 1
+            first_tx_url = transactions[0].request.url if transactions else req.url
+            response_vault[jsid_val] = [{
+                "tx_id": first_tx_id,
+                "url": first_tx_url,
+                "location": "body",
+                "selector": "regex:;jsessionid=([^\"\\'>\\s;?&#]+)",
+                "type": "regex",
+                "key_hint": "jsessionid"
+            }]
+            
+        # Match tokens sent in custom request headers.
         for h in req.headers:
-            # Skip checking Cookie headers since CookieManager will handle them automatically
+            # Skip Cookie headers—JMeter's Cookie Manager takes care of these natively.
             if h.name.lower() == 'cookie':
                 continue
             for val, sources in response_vault.items():
@@ -133,7 +183,7 @@ def scan_for_correlations(transactions: List[HTTPTransaction]) -> List[Correlati
                             suggested_var_name=src["key_hint"]
                         ))
                         
-        # Check query parameters
+        # Check URL query strings for matching values.
         for param in req.query_params:
             param_val = param.get("value", "")
             if param_val in response_vault:
@@ -152,14 +202,31 @@ def scan_for_correlations(transactions: List[HTTPTransaction]) -> List[Correlati
                         suggested_var_name=src["key_hint"]
                     ))
                     
-        # Check request body
+        # Check semicolon path parameters or dynamic segments.
+        for val, sources in response_vault.items():
+            if val in req.path:
+                for src in sources:
+                    candidates.append(CorrelationCandidate(
+                        value=val,
+                        source_request_id=src["tx_id"],
+                        source_request_url=src["url"],
+                        source_location=src["location"],
+                        source_selector=src["selector"],
+                        source_type=src["type"],
+                        target_request_id=tx.id,
+                        target_request_url=req.url,
+                        target_location="path",
+                        target_key="path",
+                        suggested_var_name=src["key_hint"]
+                    ))
+                    
+        # Check if request payloads contain correlated values.
         if req.body:
-            # Check if request body is JSON
             is_json = False
             try:
+                # Walk JSON bodies to find where our tokens are submitted.
                 req_json = json.loads(req.body)
                 is_json = True
-                # Scan JSON values
                 json_leaves = walk_json(req_json)
                 for path, leaf_val in json_leaves:
                     if leaf_val in response_vault:
@@ -181,7 +248,7 @@ def scan_for_correlations(transactions: List[HTTPTransaction]) -> List[Correlati
             except json.JSONDecodeError:
                 pass
                 
-            # If not JSON, do a substring scan of raw body
+            # Text-based search for non-JSON payloads.
             if not is_json:
                 for val, sources in response_vault.items():
                     if val in req.body:
@@ -200,14 +267,14 @@ def scan_for_correlations(transactions: List[HTTPTransaction]) -> List[Correlati
                                 suggested_var_name=src["key_hint"]
                             ))
                             
-        # 2. Record the current response values to the vault for future requests
+        # Save values from the response so later requests can bind to them.
         sources = extract_response_sources(tx)
         for src in sources:
             val = src["value"]
             if val not in response_vault:
                 response_vault[val] = []
             
-            # Avoid adding duplicate sources from same transaction
+            # One extraction rule per transaction is enough.
             if not any(x["tx_id"] == tx.id for x in response_vault[val]):
                 response_vault[val].append({
                     "tx_id": tx.id,

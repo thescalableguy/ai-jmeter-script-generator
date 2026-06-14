@@ -65,11 +65,11 @@ def correlate_node(state: WorkflowState) -> Dict[str, Any]:
     log_msgs = list(state.get("logs", []))
     log_msgs.append("Scanning requests and responses for correlation candidates...")
     
-    # Run programmatic exact-match/regex scanner
+    # Find potential candidates based on exact value matching.
     candidates = scan_for_correlations(state["transactions"])
     log_msgs.append(f"Found {len(candidates)} raw value matches between response bodies and subsequent requests.")
     
-    # Filter candidates via Ollama LLM
+    # Have Ollama filter out static variables and suggest final clean variable names.
     client = LLMClient(model_name=state["ollama_model"], base_url=state["ollama_url"])
     try:
         verified = verify_correlations(client, candidates, state["transactions"])
@@ -122,7 +122,6 @@ def generate_jmx_node(state: WorkflowState) -> Dict[str, Any]:
             parameters=state["parameters"]
         )
         
-        # Write to path
         jmx_path = state["output_jmx_path"]
         with open(jmx_path, 'w', encoding='utf-8') as f:
             f.write(jmx_xml)
@@ -142,17 +141,14 @@ def build_workflow_graph() -> StateGraph:
     """Build and compile the LangGraph state machine."""
     workflow = StateGraph(WorkflowState)
     
-    # Add nodes
     workflow.add_node("parse_har", parse_node)
     workflow.add_node("group_transactions", group_node)
     workflow.add_node("detect_correlations", correlate_node)
     workflow.add_node("parameterize_inputs", parameterize_node)
     workflow.add_node("generate_jmx", generate_jmx_node)
     
-    # Set entry point
     workflow.set_entry_point("parse_har")
     
-    # Link nodes sequentially
     workflow.add_edge("parse_har", "group_transactions")
     workflow.add_edge("group_transactions", "detect_correlations")
     workflow.add_edge("detect_correlations", "parameterize_inputs")

@@ -52,13 +52,11 @@ class LLMClient:
         else:
             response_text = self._call_ollama_direct(prompt)
 
-        # Parse JSON
         try:
-            # Clean up markdown code blocks if any
             clean_text = re.sub(r'```json\s*|\s*```', '', response_text).strip()
             return json.loads(clean_text)
         except Exception as e:
-            # Fallback regex JSON extractor in case LLM prints conversational text
+            # Regex fallback if the LLM output contains conversational text.
             match = re.search(r'\{.*\}', response_text, re.DOTALL)
             if match:
                 try:
@@ -67,7 +65,7 @@ class LLMClient:
                     pass
             raise ValueError(f"LLM did not return valid JSON. Response was: {response_text}. Error: {str(e)}")
 
-import re  # added missing import for regular expressions in regex cleanups
+import re
 
 def group_transactions(client: LLMClient, transactions: List[HTTPTransaction]) -> List[Dict[str, Any]]:
     """Group sequence of HTTP requests into logical transactions using Ollama."""
@@ -118,9 +116,8 @@ def group_transactions(client: LLMClient, transactions: List[HTTPTransaction]) -
         res = client.generate_json(prompt)
         return res.get("transactions", [])
     except Exception as e:
-        # Fallback grouping (sequential, 1 transaction per request or similar simple grouping)
+        # Fallback: group sequentially if the LLM server is unreachable.
         print(f"Error grouping transactions with LLM: {e}. Falling back to default groupings.")
-        # Group by host/path prefix
         fallback_groups = []
         for tx in transactions:
             fallback_groups.append({
@@ -176,7 +173,7 @@ def verify_correlations(client: LLMClient, candidates: List[CorrelationCandidate
         res = client.generate_json(prompt)
         verified_items = res.get("verified_correlations", [])
         
-        # Build map for quick lookup
+        # Map verification results by ID for quick lookups.
         verified_map = {item["candidate_id"]: item for item in verified_items}
         
         filtered_correlations = []

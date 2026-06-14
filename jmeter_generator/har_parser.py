@@ -85,6 +85,8 @@ def parse_url_details(url: str) -> Dict[str, Any]:
         port = 80
         
     path = parsed.path
+    if parsed.params:
+        path = f"{path};{parsed.params}"
     if not path:
         path = "/"
         
@@ -116,20 +118,16 @@ def normalize_har(har_data: Dict[str, Any]) -> List[HTTPTransaction]:
             
         url_details = parse_url_details(url)
         
-        # Parse headers
         req_headers = [HTTPHeader(name=h.get("name", ""), value=h.get("value", "")) for h in req_data.get("headers", [])]
         resp_headers = [HTTPHeader(name=h.get("name", ""), value=h.get("value", "")) for h in resp_data.get("headers", [])]
         
-        # Parse cookies
         req_cookies = [HTTPCookie(name=c.get("name", ""), value=c.get("value", "")) for c in req_data.get("cookies", [])]
         resp_cookies = [HTTPCookie(name=c.get("name", ""), value=c.get("value", "")) for c in resp_data.get("cookies", [])]
         
-        # Request body
         post_data = req_data.get("postData", {})
         req_body = post_data.get("text")
         req_mime = post_data.get("mimeType")
         
-        # Response body
         content_data = resp_data.get("content", {})
         resp_body = content_data.get("text")
         resp_mime = content_data.get("mimeType")
@@ -191,27 +189,22 @@ def normalize_charles_json(charles_data: List[Dict[str, Any]]) -> List[HTTPTrans
             
         url_details = parse_url_details(url)
         
-        # Parse Charles request/response structures
         charles_req = item.get("request", {})
         charles_resp = item.get("response", {})
         
         req_headers = [HTTPHeader(name=h.get("name", ""), value=h.get("value", "")) for h in charles_req.get("headers", [])]
         resp_headers = [HTTPHeader(name=h.get("name", ""), value=h.get("value", "")) for h in charles_resp.get("headers", [])]
         
-        # In Charles JSON, cookies are usually in request headers (e.g. Cookie: ...)
-        # Let's extract them manually or represent as empty, CookieManager handles it anyway
         req_cookies = []
         resp_cookies = []
         for h in req_headers:
             if h.name.lower() == 'cookie':
-                # Parse cookie string
                 parts = h.value.split(';')
                 for part in parts:
                     if '=' in part:
                         k, v = part.strip().split('=', 1)
                         req_cookies.append(HTTPCookie(name=k, value=v))
                         
-        # Get request/response bodies
         req_body = None
         req_body_struct = charles_req.get("body", {})
         if isinstance(req_body_struct, dict):

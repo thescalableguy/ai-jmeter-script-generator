@@ -58,7 +58,7 @@ def apply_substitutions(
     for tx in transactions:
         req = tx.request
         
-        # Make a copy of query params, headers, url, body
+        # Clone the properties so we don't modify the transaction objects in place.
         url = req.url
         path = req.path
         host = req.host
@@ -66,12 +66,11 @@ def apply_substitutions(
         protocol = req.protocol
         method = req.method
         
-        # Start with original query parameters
         query_params = [dict(p) for p in req.query_params]
         headers = [dict(h) for h in req.headers]
         body = req.body
         
-        # 1. Apply parameters
+        # Inject dynamic user variables (CSV dataset parameters).
         for p in parameters:
             if p["request_id"] == tx.id:
                 val = p["value"]
@@ -82,10 +81,9 @@ def apply_substitutions(
                         if q["name"] == p["key"] and q["value"] == val:
                             q["value"] = var_ref
                 elif p["location"] == "body" and body:
-                    # In body, do string replacement
                     body = body.replace(val, var_ref)
                     
-        # 2. Apply correlations (where this request consumes a variable)
+        # Replace hardcoded values with correlation variables.
         for c in correlations:
             if c["target_request_id"] == tx.id:
                 val = c["value"]
@@ -97,19 +95,22 @@ def apply_substitutions(
                             q["value"] = var_ref
                 elif c["target_location"] == "body" and body:
                     body = body.replace(val, var_ref)
+                elif c["target_location"] == "path":
+                    path = path.replace(val, var_ref)
+                    url = url.replace(val, var_ref)
                 elif c["target_location"] == "header":
                     for h in headers:
                         if h["name"].lower() == c["target_key"].lower():
                             h["value"] = h["value"].replace(val, var_ref)
                             
-        # Clean request-specific headers that JMeter handles globally (like Host, Content-Length, Cookie)
+        # Clean request-specific headers that JMeter handles globally.
         clean_headers = []
         for h in headers:
             h_name = h["name"].lower()
-            if h_name not in ('host', 'content-length', 'cookie', 'connection', 'accept-encoding'):
+            if not h_name.startswith(':') and h_name not in ('host', 'content-length', 'cookie', 'connection', 'accept-encoding'):
                 clean_headers.append(h)
                 
-        # Identify if request has extractors
+        # Link extractors to their source requests.
         extractors = []
         for c in correlations:
             if c["source_request_id"] == tx.id:
@@ -140,21 +141,19 @@ def build_jmx_xml(
 ) -> str:
     """Generate JMeter JMX XML file contents."""
     
-    # 1. Apply substitutions to requests
+    # Prepare requests by running correlation/parameter replacements.
     rendered_requests = apply_substitutions(transactions, correlations, parameters)
     req_map = {r["id"]: r for r in rendered_requests}
     
-    # 2. Build XML Root
+    # Initialize the JMX document structure.
     root = ET.Element("jmeterTestPlan", {
         "version": "1.2",
         "properties": "5.0",
         "jmeter": "5.5"
     })
     
-    # Root HashTree
     root_hash = ET.SubElement(root, "hashTree")
     
-    # TestPlan Node
     test_plan = ET.SubElement(root_hash, "TestPlan", {
         "guiclass": "TestPlanGui",
         "testclass": "TestPlan",
@@ -166,15 +165,13 @@ def build_jmx_xml(
     add_bool_prop(test_plan, "TestPlan.tearDown_on_shutdown", True)
     add_bool_prop(test_plan, "TestPlan.serialize_threadgroups", False)
     
-    # User Defined Variables element in TestPlan
+    # Test-wide user-defined variables.
     udv = add_element_prop(test_plan, "TestPlan.user_defined_variables", "Arguments", "Arguments", "User Defined Variables")
     ET.SubElement(udv, "collectionProp", {"name": "Arguments.arguments"})
     add_string_prop(test_plan, "TestPlan.user_define_classpath", "")
     
-    # TestPlan HashTree
     plan_hash = ET.SubElement(root_hash, "hashTree")
     
-    # ThreadGroup Node
     thread_group = ET.SubElement(plan_hash, "ThreadGroup", {
         "guiclass": "ThreadGroupGui",
         "testclass": "ThreadGroup",
@@ -183,7 +180,6 @@ def build_jmx_xml(
     })
     add_string_prop(thread_group, "ThreadGroup.on_sample_error", "continue")
     
-    # ThreadGroup LoopController
     loop_ctrl = ET.SubElement(thread_group, "elementProp", {
         "name": "ThreadGroup.main_controller",
         "elementType": "LoopController",
@@ -202,10 +198,9 @@ def build_jmx_xml(
     add_string_prop(thread_group, "ThreadGroup.delay", "")
     add_bool_prop(thread_group, "ThreadGroup.same_user_on_next_iteration", True)
     
-    # ThreadGroup HashTree
     tg_hash = ET.SubElement(plan_hash, "hashTree")
     
-    # 3. Add HTTP Cookie Manager
+    # Cookie Manager automatically handles standard session cookies.
     cookie_mgr = ET.SubElement(tg_hash, "CookieManager", {
         "guiclass": "CookiePanel",
         "testclass": "CookieManager",
@@ -215,9 +210,9 @@ def build_jmx_xml(
     ET.SubElement(cookie_mgr, "collectionProp", {"name": "CookieManager.cookies"})
     add_bool_prop(cookie_mgr, "CookieManager.clearEachIteration", True)
     add_bool_prop(cookie_mgr, "CookieManager.controlledByThreadGroup", False)
-    ET.SubElement(tg_hash, "hashTree") # empty hashTree under Cookie Manager
+    ET.SubElement(tg_hash, "hashTree")
     
-    # 4. Add Global HTTP Header Manager (default headers)
+    # Set up standard headers for all outgoing requests.
     global_header = ET.SubElement(tg_hash, "HeaderManager", {
         "guiclass": "HeaderPanel",
         "testclass": "HeaderManager",
@@ -226,7 +221,6 @@ def build_jmx_xml(
     })
     global_headers_coll = ET.SubElement(global_header, "collectionProp", {"name": "HeaderManager.headers"})
     
-    # Add a standard user agent
     ua_el = ET.SubElement(global_headers_coll, "elementProp", {"name": "", "elementType": "Header"})
     add_string_prop(ua_el, "Header.name", "User-Agent")
     add_string_prop(ua_el, "Header.value", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
@@ -235,9 +229,9 @@ def build_jmx_xml(
     add_string_prop(accept_el, "Header.name", "Accept")
     add_string_prop(accept_el, "Header.value", "*/*")
     
-    ET.SubElement(tg_hash, "hashTree") # empty hashTree under Header Manager
+    ET.SubElement(tg_hash, "hashTree")
     
-    # 5. Add CSV Data Set Config (if parameters are defined)
+    # Attach CSV configuration if there are variables to parameterize.
     if parameters:
         csv_config = ET.SubElement(tg_hash, "CSVDataSet", {
             "guiclass": "TestBeanGUI",
@@ -245,11 +239,9 @@ def build_jmx_xml(
             "testname": "Users CSV Data Set Config",
             "enabled": "true"
         })
-        # CSV parameters
         add_string_prop(csv_config, "filename", "users.csv")
         add_string_prop(csv_config, "fileEncoding", "UTF-8")
         
-        # Build unique variable names list
         unique_vars = sorted(list({p["var_name"] for p in parameters}))
         add_string_prop(csv_config, "variableNames", ",".join(unique_vars))
         
@@ -261,12 +253,12 @@ def build_jmx_xml(
         add_string_prop(csv_config, "shareMode", "shareMode.all")
         ET.SubElement(tg_hash, "hashTree")
         
-    # 6. Add Transactions and HTTP Samplers
+    # Build the actual test plan hierarchy using transaction controllers.
     for group in grouped_tx:
         group_name = group["name"]
         req_ids = group["request_ids"]
         
-        # Create Transaction Controller
+        # Transaction Controller groups related HTTP requests.
         tx_controller = ET.SubElement(tg_hash, "TransactionController", {
             "guiclass": "TransactionControllerGui",
             "testclass": "TransactionController",
@@ -293,7 +285,6 @@ def build_jmx_xml(
                 "enabled": "true"
             })
             
-            # Arguments for Sampler
             args_prop = ET.SubElement(sampler, "elementProp", {
                 "name": "HTTPsampler.Arguments",
                 "elementType": "Arguments",
@@ -304,12 +295,11 @@ def build_jmx_xml(
             })
             args_coll = ET.SubElement(args_prop, "collectionProp", {"name": "Arguments.arguments"})
             
-            # Detect JSON Body vs URL Params
+            # Figure out if the body contains JSON or standard form parameters.
             has_body = r["body"] is not None
             is_json_body = False
             if has_body:
                 body_str = r["body"].strip()
-                # Simple check for JSON
                 if body_str.startswith("{") or body_str.startswith("[") or any(h["name"].lower() == "content-type" and "json" in h["value"].lower() for h in r["headers"]):
                     is_json_body = True
             
@@ -320,9 +310,8 @@ def build_jmx_xml(
                 add_string_prop(body_arg, "Argument.value", r["body"])
                 add_string_prop(body_arg, "Argument.metadata", "=")
             elif has_body:
-                # Treat as normal form POST parameters or plain body
+                # Normal form parameters or plain text payload.
                 add_bool_prop(sampler, "HTTPSampler.postBodyRaw", False)
-                # If body is URL encoded params, parse and add
                 if "=" in r["body"]:
                     from urllib.parse import parse_qsl
                     for k, v in parse_qsl(r["body"]):
@@ -332,14 +321,13 @@ def build_jmx_xml(
                         add_string_prop(arg_el, "Argument.value", v)
                         add_string_prop(arg_el, "Argument.metadata", "=")
                 else:
-                    # Raw plain text payload
                     add_bool_prop(sampler, "HTTPSampler.postBodyRaw", True)
                     body_arg = ET.SubElement(args_coll, "elementProp", {"name": "", "elementType": "HTTPArgument"})
                     add_bool_prop(body_arg, "HTTPArgument.always_encode", False)
                     add_string_prop(body_arg, "Argument.value", r["body"])
                     add_string_prop(body_arg, "Argument.metadata", "=")
             else:
-                # Add URL Query parameters if present
+                # Map URL query parameters directly.
                 add_bool_prop(sampler, "HTTPSampler.postBodyRaw", False)
                 for q in r["query_params"]:
                     arg_el = ET.SubElement(args_coll, "elementProp", {"name": q["name"], "elementType": "HTTPArgument"})
@@ -348,7 +336,7 @@ def build_jmx_xml(
                     add_string_prop(arg_el, "Argument.value", q["value"])
                     add_string_prop(arg_el, "Argument.metadata", "=")
             
-            # HTTP sampler connection values
+            # Map basic HTTP configuration properties.
             add_string_prop(sampler, "HTTPSampler.domain", r["host"])
             add_string_prop(sampler, "HTTPSampler.port", str(r["port"]) if r["port"] not in (80, 443) else "")
             add_string_prop(sampler, "HTTPSampler.protocol", r["protocol"])
@@ -363,10 +351,9 @@ def build_jmx_xml(
             add_string_prop(sampler, "HTTPSampler.connect_timeout", "")
             add_string_prop(sampler, "HTTPSampler.response_timeout", "")
             
-            # HTTPSamplerProxy HashTree
             sampler_hash = ET.SubElement(tx_hash, "hashTree")
             
-            # Sampler specific Header Manager
+            # Add custom request headers inside a Header Manager.
             if r["headers"]:
                 s_header = ET.SubElement(sampler_hash, "HeaderManager", {
                     "guiclass": "HeaderPanel",
@@ -379,11 +366,15 @@ def build_jmx_xml(
                     h_el = ET.SubElement(s_headers_coll, "elementProp", {"name": "", "elementType": "Header"})
                     add_string_prop(h_el, "Header.name", h["name"])
                     add_string_prop(h_el, "Header.value", h["value"])
-                ET.SubElement(sampler_hash, "hashTree") # Empty HashTree under specific Header Manager
+                ET.SubElement(sampler_hash, "hashTree")
                 
-            # Add Extractors for this request (if any are defined as sources here)
+            # Add extractors to extract session/correlation variables.
+            added_vars = set()
             for ex in r["extractors"]:
                 var_name = ex["suggested_var_name"]
+                if var_name in added_vars:
+                    continue
+                added_vars.add(var_name)
                 
                 if ex["source_type"] == "json":
                     json_post = ET.SubElement(sampler_hash, "JSONPostProcessor", {
@@ -408,7 +399,7 @@ def build_jmx_xml(
                     add_string_prop(reg_ext, "RegexExtractor.useHeaders", "true" if ex["source_location"] == "header" else "false")
                     add_string_prop(reg_ext, "RegexExtractor.refname", var_name)
                     
-                    # Create regex pattern
+                    # Create regex pattern depending on source (Set-Cookie vs standard headers)
                     selector = ex["source_selector"]
                     if selector.startswith("Set-Cookie:"):
                         cookie_name = selector.split(":")[-1]
@@ -425,8 +416,8 @@ def build_jmx_xml(
                     add_string_prop(reg_ext, "RegexExtractor.default", f"ERR_EXTRACT_{var_name}")
                     add_string_prop(reg_ext, "RegexExtractor.match_number", "1")
                     ET.SubElement(sampler_hash, "hashTree")
-
-    # 7. Add Listeners to Thread Group
+ 
+    # Attach listeners for test results visualization.
     def _add_result_collector(parent_elem: ET.Element, gui_class: str, test_name: str) -> None:
         """
         Add a ResultCollector (listener) with a correctly formatted SampleSaveConfiguration.
@@ -440,7 +431,7 @@ def build_jmx_xml(
             "enabled": "true"
         })
         add_bool_prop(rc, "ResultCollector.error_logging", False)
-
+ 
         obj_prop = ET.SubElement(rc, "objProp")
         ET.SubElement(obj_prop, "name").text = "saveConfig"
         # Correct format: attributes on the <value> element itself, not children
@@ -474,14 +465,14 @@ def build_jmx_xml(
             "connectTime": "true",
         })
         add_string_prop(rc, "filename", "")
-
+ 
     _add_result_collector(tg_hash, "ViewResultsFullVisualizer", "View Results Tree")
     ET.SubElement(tg_hash, "hashTree")
-
+ 
     _add_result_collector(tg_hash, "SummaryReport", "Summary Report")
     ET.SubElement(tg_hash, "hashTree")
-
-    # 8. Pretty print and serialize
+ 
+    # Pretty print and serialize to final string.
     indent_xml(root)
     xml_str = ET.tostring(root, encoding="utf-8").decode("utf-8")
     return f'<?xml version="1.0" encoding="UTF-8"?>\n{xml_str}'
